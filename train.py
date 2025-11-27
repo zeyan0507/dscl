@@ -275,6 +275,36 @@ def load_resume(model, ema_model, optimizer, mlp, ema_mlp, epoch, args):
 
 # 主函数，负责参数解析、模型初始化、训练与验证流程
 def main(logger):
+        # 采样各loader前5个样本，输出原始图像路径和映射后标签
+        def print_sample_info(loader, loader_name):
+            print(f"\n[{loader_name}] 前5个batch原始数据：")
+            dataset = loader.dataset
+            for i, batch in enumerate(loader):
+                print(f"  batch {i+1}: {batch}")
+                # 输出额外信息
+                if hasattr(dataset, 'data_raw'):
+                    # train_label/unlabel: batch[2]=target, batch[3]=index
+                    if isinstance(batch, (list, tuple)) and len(batch) >= 4:
+                        indices = batch[3].cpu().numpy() if hasattr(batch[3], 'cpu') else batch[3]
+                        targets = batch[2].cpu().numpy() if hasattr(batch[2], 'cpu') else batch[2]
+                    else:
+                        indices = batch[-1].cpu().numpy() if hasattr(batch[-1], 'cpu') else batch[-1]
+                        targets = batch[-2].cpu().numpy() if hasattr(batch[-2], 'cpu') else batch[-2]
+                    for j in range(min(5, len(indices))):
+                        idx = indices[j]
+                        mapped_label = targets[j]
+                        raw_path = dataset.data_raw[idx]
+                        print(f"    样本{j+1}: 路径: {raw_path}, 映射后标签: {mapped_label}")
+                else:
+                    print("    (不支持的数据集类型)")
+                if i >= 4:
+                    break
+
+        print_sample_info(train_label_loader, 'train_label_loader')
+        print_sample_info(train_unlabel_loader, 'train_unlabel_loader')
+        print_sample_info(val_loader, 'val_loader')
+        print_sample_info(val_l_loader, 'val_l_loader')
+        print_sample_info(test_loader, 'test_loader')
     parser = argparse.ArgumentParser(description='orca')
     # 解析命令行参数
     # parser.add_argument('--milestones', nargs='+', type=int, default=[140, 180])
@@ -350,8 +380,26 @@ def main(logger):
         os.makedirs(args.savedir)
 
     # 初始化数据集划分，传递自定义类别参数
-    train_label_loader, train_unlabel_loader, val_loader, val_l_loader, test_loader = getdataset(args,
-        known_classes=args.known_classes, unknown_classes=args.unknown_classes, custom_labeled_num=args.custom_labeled_num)
+    train_label_loader, train_unlabel_loader, val_loader, val_l_loader, test_loader = getdataset(
+        args,
+        known_classes=args.known_classes,
+        unknown_classes=args.unknown_classes,
+        custom_labeled_num=args.custom_labeled_num
+    )
+
+    # 输出标签映射信息，便于检查
+    # 只取train_label_loader.dataset（GenericDataset）
+    label_map = getattr(train_label_loader.dataset, 'label_map', None)
+    inv_label_map = getattr(train_label_loader.dataset, 'inv_label_map', None)
+    if label_map is not None and inv_label_map is not None:
+        print("\n标签映射信息如下：")
+        print("原始类别 -> 新类别 (映射后索引):")
+        for k, v in label_map.items():
+            print(f"  原始类别 {k} -> 新类别 {v}")
+        print("新类别 -> 原始类别:")
+        for k, v in inv_label_map.items():
+            print(f"  新类别 {k} -> 原始类别 {v}")
+        print("请确认映射关系与预期一致，避免标签错乱。\n")
 
     N = len(train_unlabel_loader.dataset.data_raw)  # 无标签样本总数
     # 初始化模型

@@ -759,7 +759,7 @@ class GenericDataset(datasets.ImageFolder):
         self.data = np.array(self.imgs[:, 0])
         self.targets = np.array(self.targets)
 
-        # 支持自定义已知/未知类别
+        # 支持自定义已知/未知类别，并建立标签映射
         if known_classes is not None:
             labeled_classes = list(map(int, known_classes))
         else:
@@ -768,6 +768,22 @@ class GenericDataset(datasets.ImageFolder):
             self.unknown_classes = list(map(int, unknown_classes))
         else:
             self.unknown_classes = []
+        # 标签映射：已知类别->0~N-1，未知类别->N~M-1
+        self.label_map = {}
+        self.inv_label_map = {}
+        for i, c in enumerate(labeled_classes):
+            self.label_map[c] = i
+            self.inv_label_map[i] = c
+        next_idx = len(labeled_classes)
+        for c in self.unknown_classes:
+            self.label_map[c] = next_idx
+            self.inv_label_map[next_idx] = c
+            next_idx += 1
+        # 其余未指定类别也映射到未知类别区间
+        for c in set(np.unique(self.targets)) - set(labeled_classes) - set(self.unknown_classes):
+            self.label_map[c] = next_idx
+            self.inv_label_map[next_idx] = c
+            next_idx += 1
         np.random.seed(rand_number)
 
         self.data_raw = self.data
@@ -818,22 +834,23 @@ class GenericDataset(datasets.ImageFolder):
         Returns:
             tuple: (sample, target) where target is class_index of the target class.
         """
-        path = self.data[index]  # os.path.join(self.root, self.samples[index])
-        target = self.targets[index]
+        path = self.data[index]
+        raw_target = self.targets[index]
+        # 标签映射
+        mapped_target = self.label_map.get(raw_target, -1)
         sample = self.loader(path)
         if self.transform is not None:
             sample = self.transform(sample)
         if self.target_transform is not None:
-            target = self.target_transform(target)
+            mapped_target = self.target_transform(mapped_target)
 
         if not (self.neighbor is None):
             img_nei = self.loader(self.data_raw[self.neighbor[self.indice[index]]])
-            # img_nei = Image.fromarray(img_nei)
             if self.nei_transform is not None:
                 img_nei = self.nei_transform(img_nei)
-            return sample, (img_nei, self.neighbor_dist[self.indice[index]]), target, self.indice[index]
+            return sample, (img_nei, self.neighbor_dist[self.indice[index]]), mapped_target, self.indice[index]
         else:
-            return sample, target, self.indice[index]
+            return sample, mapped_target, self.indice[index]
 
         # return sample, target
 
