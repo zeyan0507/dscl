@@ -61,6 +61,11 @@ class GaussianBlur(object):
 
 
 def getdataset(args):
+    # 兼容自定义类别参数
+    known_classes = getattr(args, 'known_classes', None)
+    unknown_classes = getattr(args, 'unknown_classes', None)
+    custom_labeled_num = getattr(args, 'custom_labeled_num', None)
+
     if args.dataset == 'cifar10' or args.dataset == 'cifar100':
         train_label_set, train_unlabel_set, val_set, val_l_set, test_set = getcifar(args)
         args.num_classes = 10 if args.dataset == 'cifar10' else 100
@@ -84,7 +89,7 @@ def getdataset(args):
         args.num_workers_train = 8
         args.num_workers_val = 8
     elif args.dataset == 'rafdb':
-        train_label_set, train_unlabel_set, val_set, val_l_set, test_set = getrafdb(args)
+        train_label_set, train_unlabel_set, val_set, val_l_set, test_set = getrafdb(args, known_classes=known_classes, unknown_classes=unknown_classes, custom_labeled_num=custom_labeled_num)
         args.num_classes = 7
         args.num_workers_train = 8
         args.num_workers_val = 8
@@ -112,7 +117,7 @@ def get_labeled_index(targets, labeled_classes, labeled_ratio, class_wise=False)
     labeled_idxs = []
     unlabeled_idxs = []
     if class_wise:
-        for label in range(max(targets) + 1):
+        def getrafdb(args, known_classes=None, unknown_classes=None, custom_labeled_num=None):
             idx = np.where(np.array(targets) == label)[0]
             n_lbl_sample = math.ceil(len(idx) * labeled_ratio)
             np.random.shuffle(idx)
@@ -155,38 +160,42 @@ class OPENWORLDCIFAR100(torchvision.datasets.CIFAR100):
         for file_name, checksum in downloaded_list:
             file_path = os.path.join(self.root, self.base_folder, file_name)
             with open(file_path, 'rb') as f:
-                entry = pickle.load(f, encoding='latin1')
-                self.data.append(entry['data'])
-                if 'labels' in entry:
-                    self.targets.extend(entry['labels'])
-                else:
-                    self.targets.extend(entry['fine_labels'])
-
-        self.data = np.vstack(self.data).reshape(-1, 3, 32, 32)
+            train_label_set = GenericDataset(
+                root=root, labeled=True, labeled_num=args.labeled_num,
+                labeled_ratio=args.labeled_ratio, rand_number=args.datseed, download=False,
+                transform=TransformTwice_w_s_s(dict_transform['rafdb_weak'],
+                                               dict_transform['rafdb_strong1'],
+                                               dict_transform['rafdb_strong2']),
+                nei_transform=dict_transform['rafdb_strong1'],
+                **dataset_kwargs
+            )
         self.data = self.data.transpose((0, 2, 3, 1))  # convert to HWC
+            train_unlabel_set = GenericDataset(
+                root=root, labeled=False, labeled_num=args.labeled_num,
+                labeled_ratio=args.labeled_ratio, download=False,
+                transform=TransformTwice_w_s_s(dict_transform['rafdb_weak'],
+                                               dict_transform['rafdb_strong1'],
+                                               dict_transform['rafdb_strong2']),
+                nei_transform=dict_transform['rafdb_strong1'],
+                unlabeled_idxs=train_label_set.unlabeled_idxs,
+                **dataset_kwargs
+            )
 
-        labeled_classes = range(labeled_num)
-        np.random.seed(rand_number)
-
-        self.data_raw = self.data
-        self.neighbor = neighbor
-        self.neighbor_dist = None
-        self.nei_transform = nei_transform
-        self.transform_backup = transform_backup
-
-        self.indice = np.arange(len(self.targets))
-        if train and labeled:
-            self.labeled_idxs, self.unlabeled_idxs = get_labeled_index(self.targets, labeled_classes, labeled_ratio,
-                                                                       True)
-            self.data, self.targets = shrink_data(self.data, self.targets, self.labeled_idxs)
-            self.indice = self.labeled_idxs
+            val_set = GenericDataset(
+                root=root, labeled=False, labeled_num=args.labeled_num,
+                labeled_ratio=args.labeled_ratio, download=False,
+                transform=dict_transform['rafdb_test'],
+                unlabeled_idxs=train_label_set.unlabeled_idxs,
+                **dataset_kwargs
+            )
         elif train and not labeled:
-            assert unlabeled_idxs
-            self.data, self.targets = shrink_data(self.data, self.targets, unlabeled_idxs)
-            self.indice = unlabeled_idxs
-
-    def update_neighbor(self, distance, neighbor):
-        self.neighbor = neighbor
+            val_l_set = GenericDataset(
+                root=root, labeled=False, labeled_num=args.labeled_num,
+                labeled_ratio=args.labeled_ratio, download=False,
+                transform=dict_transform['rafdb_test'],
+                unlabeled_idxs=train_label_set.labeled_idxs,
+                **dataset_kwargs
+            )
         self.neighbor_dist = distance
 
     def transform_swi(self):
@@ -740,7 +749,8 @@ class GenericDataset(datasets.ImageFolder):
     def __init__(self, root, labeled=True, labeled_num=50, labeled_ratio=0.5, rand_number=0, transform=None,
                  target_transform=None,
                  download=False, unlabeled_idxs=None, train=True, neighbor=None, nei_transform=None,
-                 transform_backup=None):
+                 transform_backup=None,
+                 known_classes=None, unknown_classes=None, custom_labeled_num=None):
         super().__init__(os.path.join(root, 'train') if train else os.path.join(root, 'val'),
                          transform=transform, target_transform=target_transform)
         self.imgs = np.array(self.imgs)
@@ -749,7 +759,15 @@ class GenericDataset(datasets.ImageFolder):
         self.data = np.array(self.imgs[:, 0])
         self.targets = np.array(self.targets)
 
-        labeled_classes = range(labeled_num)
+        # 支持自定义已知/未知类别
+        if known_classes is not None:
+            labeled_classes = list(map(int, known_classes))
+        else:
+            labeled_classes = list(range(labeled_num))
+        if unknown_classes is not None:
+            self.unknown_classes = list(map(int, unknown_classes))
+        else:
+            self.unknown_classes = []
         np.random.seed(rand_number)
 
         self.data_raw = self.data
@@ -760,12 +778,29 @@ class GenericDataset(datasets.ImageFolder):
 
         self.indice = np.arange(len(self.targets))
         if train and labeled:
-            self.labeled_idxs, self.unlabeled_idxs = get_labeled_index(self.targets, labeled_classes, labeled_ratio,
-                                                                       True)
+            # 优先使用custom_labeled_num
+            if custom_labeled_num is not None and custom_labeled_num > 0:
+                # 平均分配到每个已知类别
+                per_class = custom_labeled_num // len(labeled_classes)
+                labeled_idxs = []
+                unlabeled_idxs = []
+                for c in labeled_classes:
+                    idx = np.where(self.targets == c)[0]
+                    np.random.shuffle(idx)
+                    labeled_idxs.extend(idx[:per_class])
+                    unlabeled_idxs.extend(idx[per_class:])
+                # 其余类别全部unlabeled
+                for c in set(np.unique(self.targets)) - set(labeled_classes):
+                    idx = np.where(self.targets == c)[0]
+                    unlabeled_idxs.extend(idx)
+                self.labeled_idxs = labeled_idxs
+                self.unlabeled_idxs = unlabeled_idxs
+            else:
+                self.labeled_idxs, self.unlabeled_idxs = get_labeled_index(self.targets, labeled_classes, labeled_ratio, True)
             self.data, self.targets = shrink_data(self.data, self.targets, self.labeled_idxs)
             self.indice = self.labeled_idxs
         elif train and not labeled:
-            assert unlabeled_idxs
+            assert unlabeled_idxs is not None
             self.data, self.targets = shrink_data(self.data, self.targets, unlabeled_idxs)
             self.indice = unlabeled_idxs
 

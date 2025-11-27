@@ -292,12 +292,16 @@ def main(logger):
                         metavar='N',
                         help='mini-batch size') # 原来是512
     parser.add_argument('--default', action='store_true')
+    # 新增：自定义已知/未知类别和自定义标注样本数
+    parser.add_argument('--known-classes', nargs='+', type=int, default=None, help='list of known (labeled) class indices, e.g. 0 1 3 4 5 6')
+    parser.add_argument('--unknown-classes', nargs='+', type=int, default=None, help='list of unknown (unlabeled) class indices, e.g. 2')
+    parser.add_argument('--custom-labeled-num', type=int, default=None, help='custom total labeled samples, split evenly among known classes; disables labeled-ratio')
     # 下面是各类超参数
-    parser.add_argument('--weight_entropy', default=2.0, type=float, help='the hyperparameter $\lambda_{ent}$ in the paper')
-    parser.add_argument('--weight_p_to_p', default=1.0, type=float, help='the hyperparameter $\lambda_p$ in the paper')
-    parser.add_argument('--weight_f_to_f', default=2.0, type=float, help='the hyperparameter $\lambda_f$ in the paper')
-    parser.add_argument('--weight_p_to_f', default=1.0, type=float, help='the hyperparameter $\lambda_{p\to f}$ in the paper')
-    parser.add_argument('--weight_f_to_p', default=1.0, type=float, help='the hyperparameter $\lambda_{f\to p}$ in the paper')
+    parser.add_argument('--weight_entropy', default=2.0, type=float, help='the hyperparameter $\\lambda_{ent}$ in the paper')
+    parser.add_argument('--weight_p_to_p', default=1.0, type=float, help='the hyperparameter $\\lambda_p$ in the paper')
+    parser.add_argument('--weight_f_to_f', default=2.0, type=float, help='the hyperparameter $\\lambda_f$ in the paper')
+    parser.add_argument('--weight_p_to_f', default=1.0, type=float, help='the hyperparameter $\\lambda_{p\\to f}$ in the paper')
+    parser.add_argument('--weight_f_to_p', default=1.0, type=float, help='the hyperparameter $\\lambda_{f\\to p}$ in the paper')
     parser.add_argument('--kdur', default=1., type=float, help='the hyperparameter controlling the speed, in the paper, delta t = epochs / (kdur * 10)')
     parser.add_argument('--resume', default=-1, type=int)
     parser.add_argument('--no_pretrained', action='store_true')
@@ -345,8 +349,9 @@ def main(logger):
     if not os.path.exists(args.savedir):
         os.makedirs(args.savedir)
 
-    # 初始化数据集划分
-    train_label_loader, train_unlabel_loader, val_loader, val_l_loader, test_loader = getdataset(args)
+    # 初始化数据集划分，传递自定义类别参数
+    train_label_loader, train_unlabel_loader, val_loader, val_l_loader, test_loader = getdataset(args,
+        known_classes=args.known_classes, unknown_classes=args.unknown_classes, custom_labeled_num=args.custom_labeled_num)
 
     N = len(train_unlabel_loader.dataset.data_raw)  # 无标签样本总数
     # 初始化模型
